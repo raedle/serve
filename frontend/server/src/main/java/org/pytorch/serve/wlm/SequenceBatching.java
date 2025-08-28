@@ -12,6 +12,7 @@ import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.pytorch.serve.job.Job;
+import org.pytorch.serve.job.EndJob;
 import org.pytorch.serve.job.JobGroup;
 import org.pytorch.serve.util.messages.BaseModelRequest;
 import org.pytorch.serve.util.messages.ModelWorkerResponse;
@@ -65,8 +66,10 @@ public class SequenceBatching extends BatchAggregator {
         if (isPollJobGroup.getAndSet(true)) {
             return;
         }
+        logger.info("SequenceBatching.pollJobGroup Poll job groups");
         LinkedHashSet<String> tmpJobGroups = new LinkedHashSet<>();
         String jobGroupId = model.getPendingJobGroups().poll(Long.MAX_VALUE, TimeUnit.MILLISECONDS);
+        logger.info("SequenceBatching.pollJobGroup Got job group: {}", jobGroupId);
         if (jobGroupId != null) {
             addJobGroup(jobGroupId);
 
@@ -192,8 +195,10 @@ public class SequenceBatching extends BatchAggregator {
         public void run() {
             while (running.get()) {
                 try {
+                    // logger.info("Before EventDispatcher waiting for jobGroup: {}", eventJobGroupIds.toString());
                     String jobGroupId =
                             eventJobGroupIds.poll(model.getMaxBatchDelay(), TimeUnit.MILLISECONDS);
+                    // logger.info("After EventDispatcher waiting for jobGroup: {}", eventJobGroupIds.toString());
                     if (jobGroupId == null || jobGroupId.isEmpty()) {
                         CompletableFuture.runAsync(
                                 () -> {
@@ -221,23 +226,34 @@ public class SequenceBatching extends BatchAggregator {
 
         private void pollJobFromJobGroup(String jobGroupId) {
             // Poll a job from a jobGroup
+            logger.info("Poll job from jobGroup: {}", jobGroupId);
             JobGroup jobGroup = model.getJobGroup(jobGroupId);
             Job job = null;
             AtomicBoolean isPolling = jobGroup.getPolling();
+            logger.info("JobGroup: {} isPolling: {}, isFinished: {}", jobGroupId, isPolling.get(), jobGroup.isFinished());
             if (!jobGroup.isFinished()) {
                 if (!isPolling.getAndSet(true)) {
+                    logger.info("Polling job from jobGroup: {}", jobGroupId);
                     job = jobGroup.pollJob(getPollJobGroupTimeoutMSec(jobGroup));
                     isPolling.set(false);
                 } else {
+                    logger.info("JobGroup: {} is being polled by another thread; return early", jobGroupId);
                     return;
                 }
             }
-            if (job == null) {
+            if (job == null || job instanceof EndJob) {
+                if (job instanceof EndJob) {
+                    logger.info("Polled an EndJob from jobGroup: {}", jobGroupId);
+                } else {
+                    logger.info("No job polled from jobGroup: {}", jobGroupId);
+                }
+                logger.info("No job polled from jobGroup: {}", jobGroupId);
                 // JobGroup expired, clean it.
                 cleanJobGroup(jobGroupId);
                 // intent to add new job groups.
                 eventJobGroupIds.add("");
             } else {
+                logger.info("Polled job: {} from jobGroup: {}", job.getJobId(), jobGroupId);
                 jobsQueue.add(job);
             }
         }

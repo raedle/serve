@@ -3,6 +3,7 @@ package org.pytorch.serve.wlm;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.pytorch.serve.job.Job;
+import org.pytorch.serve.job.EndJob;
 import org.pytorch.serve.job.JobGroup;
 import org.pytorch.serve.util.ConfigManager;
 import org.pytorch.serve.util.messages.BaseModelRequest;
@@ -103,14 +104,18 @@ public class SequenceContinuousBatching extends SequenceBatching {
                         prediction
                                 .getHeaders()
                                 .get(org.pytorch.serve.util.messages.RequestInput.TS_STREAM_NEXT);
+                logger.debug("SequenceContinuousBatching.sendResponse stream next {}: {}", job.getPayload().getRequestId(), streamNext);
                 if (streamNext == null || (streamNext != null && streamNext.equals("false"))) {
+                    logger.debug("Removing job: {}", jobId);
                     jobs.remove(jobId);
                 } else if (!job.isOpen()) {
+                    logger.debug("SequenceContinuousBatching.send ResponseConnection closed, removing job: {}", jobId);
                     jobs.remove(job.getJobId());
                     logger.info(
-                            "Connection to client got closed; Removing job: {}",
+                            "SequenceContinuousBatching.sendResponse Connection to client got closed; Removing job: {}",
                             job.getPayload().getRequestId());
                 } else {
+                    logger.debug("SequenceContinuousBatching.sendResponse Keep job for stream request: {}", jobId);
                     job.getPayload().setCachedInBackend(true);
                 }
                 setJobGroupFinished(prediction);
@@ -145,17 +150,21 @@ public class SequenceContinuousBatching extends SequenceBatching {
                         .getHeaders()
                         .getOrDefault(
                                 ConfigManager.getInstance().getTsHeaderKeySequenceEnd(), null);
+        logger.debug("SequenceContinuousBatching.setJobGroupFinished: {}", val);
         if (val != null) {
             String[] jobGroupIds = val.split(";");
             for (String j : jobGroupIds) {
                 String jobGroupId = j.trim();
+                logger.debug("SequenceContinuousBatching.setJobGroupFinished: jobGroupId {}", jobGroupId);
                 JobGroup jobGroup = model.getJobGroup(jobGroupId);
                 if (jobGroup != null) {
+                    logger.debug("SequenceContinuousBatching.setJobGroupFinished: set finished for jobGroupId {}", jobGroupId);
                     jobGroup.setFinished(true);
                     // JobGroup finished, clean it.
                     cleanJobGroup(jobGroupId);
+                    jobGroup.appendJob(new EndJob()); // append a null job to wake up any poll waiting on the jobGroup
                     // intent to add new job groups.
-                    eventJobGroupIds.add("");
+                    // eventJobGroupIds.add("");
                 }
             }
         }
@@ -174,7 +183,9 @@ public class SequenceContinuousBatching extends SequenceBatching {
     }
 
     private void resetCurrentJobGroupIds() {
+        logger.debug("SequenceContinuousBatching.resetCurrentJobGroupIds: currentJobGroupIds: {}", currentJobGroupIds);
         if (!currentJobGroupIds.isEmpty()) {
+            logger.debug("SequenceContinuousBatching.resetCurrentJobGroupIds: add all {}", currentJobGroupIds);
             eventJobGroupIds.addAll(currentJobGroupIds);
             currentJobGroupIds.clear();
         }
